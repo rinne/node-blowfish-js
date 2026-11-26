@@ -255,6 +255,12 @@ function t2(tc, ec) {
 }
 
 function t3(tc, ec) {
+	// OpenSSL 3 (Node.js 17 and later) provides Blowfish only with the
+	// legacy provider (node --openssl-legacy-provider).
+	if (crypto.getCiphers().indexOf('bf-ecb') < 0) {
+		console.log('Comparison with system crypto skipped (no Blowfish in OpenSSL).');
+		return [tc, ec];
+	}
 	for (let i = 0; i < 16; i++) {
 		[ 'ECB', 'CBC', 'CFB', 'OFB' ].forEach(function(mode) {
 			tc++;
@@ -284,7 +290,7 @@ function t3(tc, ec) {
 			}
 			let input = crypto.randomBytes(1024);
 			let key = crypto.randomBytes(50);
-			let iv = (mode === 'ECB') ? null : crypto.randomBytes(8);
+			let iv = (mode === 'ECB') ? Buffer.alloc(0) : crypto.randomBytes(8);
 			let cc = blf.key(key);
 			let ci = crypto.createCipheriv(cipher_name, key, iv);
 			let di = crypto.createDecipheriv(cipher_name, key, iv);
@@ -322,11 +328,95 @@ function t3(tc, ec) {
 	return [tc, ec];
 }
 
+// Decode bcrypt's base64 (./A-Za-z0-9, no padding) into n bytes.
+function bc64dec(s, n) {
+	const a = './ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+	let acc = 0, bits = 0, r = [];
+	for (let i = 0; i < s.length; i++) {
+		acc = ((acc << 6) | a.indexOf(s[i])) & 0xffff;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			r.push((acc >> bits) & 255);
+		}
+	}
+	return Buffer.from(r.slice(0, n));
+}
+
+// The key schedule with a salt (expandState) as bcrypt uses it
+// (see unixpass), against a hash from Python's bcrypt module.
+function t4(tc, ec) {
+	tc++;
+	const hash = '$2b$04$abcdefghijklmnopqrstuuAg/vhymG.zjfOvPuw7BgQPjbFV1.SQW';
+	let pass = Buffer.from('ä'.repeat(36), 'utf8'); // 72 bytes, the bcrypt maximum
+	let salt = bc64dec(hash.slice(7, 29), 16);
+	let expected = bc64dec(hash.slice(29), 23);
+	let c = blf.allocState();
+	c = blf.expandState(c, pass, salt);
+	for (let i = 0; i < (1 << 4); i++) {
+		c = blf.expandState(c, pass);
+		c = blf.expandState(c, salt);
+	}
+	let cdata = Buffer.from('OrpheanBeholderScryDoubt', 'latin1');
+	for (let i = 0; i < 64; i++) {
+		cdata = blf.ecb(c, cdata);
+	}
+	if (Buffer.compare(cdata.slice(0, 23), expected) != 0) {
+		ec++;
+		console.error('bcrypt key schedule test fails.');
+	}
+	return [tc, ec];
+}
+
+// CFB and OFB take input that is not a multiple of the block size;
+// ECB and CBC refuse it, and all modes refuse a bad IV.
+function t5(tc, ec) {
+	let c = blf.key('partial block key');
+	let iv = crypto.randomBytes(8);
+	let input = crypto.randomBytes(16);
+	[ 'CFB', 'OFB' ].forEach(function(mode) {
+		tc++;
+		let transform = (mode === 'CFB') ? blf.cfb : blf.ofb;
+		let full = transform(c, iv, input);
+		let part = transform(c, iv, input.slice(0, 13));
+		let back = transform(c, iv, part, true);
+		if (! ((part.length === 13) &&
+			   (Buffer.compare(part, full.slice(0, 13)) == 0) &&
+			   (Buffer.compare(back, input.slice(0, 13)) == 0))) {
+			ec++;
+			console.error(mode + ' mode fails with a partial block.');
+		}
+	});
+	[
+		[ 'ECB partial block', function() { blf.ecb(c, input.slice(0, 13)); } ],
+		[ 'CBC partial block', function() { blf.cbc(c, iv, input.slice(0, 13)); } ],
+		[ 'CBC short IV', function() { blf.cbc(c, iv.slice(0, 7), input); } ],
+		[ 'CFB short IV', function() { blf.cfb(c, iv.slice(0, 7), input); } ],
+		[ 'OFB string IV', function() { blf.ofb(c, 'abcdefgh', input); } ],
+		[ 'non-Buffer key', function() { blf.key(12345); } ]
+	].forEach(function(t) {
+		tc++;
+		let thrown = false;
+		try {
+			t[1]();
+		} catch (e) {
+			thrown = true;
+		}
+		if (! thrown) {
+			ec++;
+			console.error(t[0] + ' is not refused.');
+		}
+	});
+	return [tc, ec];
+}
+
 (function() {
 	var tc = 0, ec = 0;
 	[ tc, ec ] = t1(tc, ec);
 	[ tc, ec ] = t2(tc, ec);
 	[ tc, ec ] = t3(tc, ec);
+	[ tc, ec ] = t4(tc, ec);
+	[ tc, ec ] = t5(tc, ec);
 	if (ec) {
 		console.error(ec.toString() + '/' + tc.toString() + ' tests failed.');
 		process.exit(1);
