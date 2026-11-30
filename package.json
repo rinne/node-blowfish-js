@@ -1,6 +1,6 @@
 {
     "name": "blowfish-js",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Pure Javascript implementation of Blowfish block cipher.",
     "main": "blowfish.js",
     "scripts": {
